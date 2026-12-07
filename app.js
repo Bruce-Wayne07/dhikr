@@ -393,7 +393,7 @@ const CUSTOM = () => AU.range === 'pages' || AU.range === 'ayahs';
 const saveAU = () => store.set('audio', AU);
 const p3 = n => String(n).padStart(3, '0');
 const ayaUrl = (s, a) => `https://everyayah.com/data/${(RECITERS.find(r => r[0] === AU.rec) || RECITERS[0])[3]}/${p3(s)}${p3(a)}.mp3`;
-const PL = { el: null, q: [], k: 0, rep: 0, rrep: 0, playing: false, cur: null, t: null };
+const PL = { els: [], el: null, steps: [], k: 0, rep: 0, rrep: 0, playing: false, cur: null, t: null, qi: null };
 function plQueue(s, i, q) {
   const out = [];
   if (AU.range === 'pages') { const a = Math.min(AU.pFrom, AU.pTo), b = Math.max(AU.pFrom, AU.pTo); for (let pg = a; pg <= b; pg++) out.push(...PAGES[pg]); return out; }
@@ -409,54 +409,81 @@ function plQueue(s, i, q) {
   }
   return out;
 }
-// iPhones only allow audio that starts inside the tap itself, so the player is created and
+// iPhones only allow audio that starts inside the tap itself, so the players are created and
 // started (with a tiny silent sound) straight away, before anything is awaited.
+// Two players take turns: while one recites, the other is already loading the next ayah,
+// so there is no gap waiting for the next file to download.
 const SILENT = 'data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=';
+function plMakeEl() {
+  const el = new Audio(); el.preload = 'auto'; el.setAttribute('playsinline', '');
+  el.addEventListener('ended', () => { if (el === PL.el) plEnded(); });
+  el.addEventListener('error', () => { if (el === PL.el && el.src && !el.src.startsWith('data:')) { toast('Audio needs an internet connection'); plStop(); } });
+  return el;
+}
 function plUnlock() {
-  if (!PL.el) {
-    PL.el = new Audio(); PL.el.preload = 'auto'; PL.el.setAttribute('playsinline', '');
-    PL.el.addEventListener('ended', plEnded);
-    PL.el.addEventListener('error', () => { if (!PL.el.src.startsWith('data:')) { toast('Audio needs an internet connection'); plStop(); } });
-  }
-  if (!PL.unlocked) { try { PL.el.src = SILENT; PL.el.dataset.bas = ''; const p = PL.el.play(); if (p) p.catch(() => {}); PL.unlocked = true; } catch (e) {} }
+  if (!PL.els.length) { PL.els = [plMakeEl(), plMakeEl()]; PL.el = PL.els[0]; }
+  if (!PL.unlocked) { PL.els.forEach(el => { try { el.src = SILENT; const p = el.play(); if (p) p.catch(() => {}); } catch (e) {} }); PL.unlocked = true; }
 }
 document.addEventListener('click', e => { if (e.target.closest('#play, .aya-b, #rgo, #aostart, #plp')) plUnlock(); }, true);
+// The whole recitation as a list of files, with the repeats and the bismillah already in place
+function plSteps(queue) {
+  const out = [];
+  for (let r = 0; r < AU.rangeRep; r++) for (const [s, i] of queue) for (let a = 0; a < AU.ayaRep; a++) {
+    if (a === 0 && i === 0 && s !== 1 && s !== 9) out.push({ s, i, bas: true, r, a });
+    out.push({ s, i, r, a });
+  }
+  return out;
+}
+const plUrl = st => st.bas ? ayaUrl(1, 1) : ayaUrl(st.s, st.i + 1);
+function plLoad(el, k) {
+  if (k < PL.steps.length) { if (el.dataset.k !== String(k)) { el.src = plUrl(PL.steps[k]); el.dataset.k = k; el.load(); } }
+  else { el.removeAttribute('src'); el.dataset.k = ''; }
+}
+function plMore() {
+  // "Keep going": add the next stretch before we reach the end, so loading stays ahead
+  if (AU.range !== 'all' || PL.k + 2 < PL.steps.length || !PL.qi || !PL.steps.length) return;
+  const last = PL.steps[PL.steps.length - 1], q = PL.qi;
+  const ns = last.i + 1 < q[last.s - 1].v.length ? [last.s, last.i + 1] : last.s < 114 ? [last.s + 1, 0] : null;
+  if (ns) PL.steps.push(...plSteps(plQueue(ns[0], ns[1], q)));
+}
 async function plStart(s, i) {
   plUnlock();
-  const q = await quranIndex();
-  PL.q = plQueue(s, i, q); PL.k = 0; PL.rep = 0; PL.rrep = 0; PL.playing = true;
-  plPlay();
+  const q = await quranIndex(); PL.qi = q;
+  PL.steps = plSteps(plQueue(s, i, q)); PL.k = 0; PL.playing = true;
+  PL.els.forEach(el => { el.pause(); el.dataset.k = ''; });
+  PL.el = PL.els[0];
+  plGo();
 }
-function plPlay(basmala) {
-  const [s, i] = PL.q[PL.k]; PL.cur = [s, i];
-  const needBas = !basmala && i === 0 && s !== 1 && s !== 9 && PL.rep === 0;
-  PL.el.src = needBas ? ayaUrl(1, 1) : ayaUrl(s, i + 1); PL.el.dataset.bas = needBas ? '1' : '';
-  PL.el.playbackRate = AU.speed; PL.el.defaultPlaybackRate = AU.speed;
-  PL.el.play().catch(() => { toast('Tap play again to start audio'); PL.playing = false; plBar(); });
-  if ('mediaSession' in navigator) navigator.mediaSession.metadata = new MediaMetadata({ title: `Surah ${s}, ayah ${i + 1}`, artist: (RECITERS.find(r => r[0] === AU.rec) || RECITERS[0])[1], album: 'Dhikr' });
+function plGo() {
+  plMore();
+  const st = PL.steps[PL.k], el = PL.el, other = PL.els.find(x => x !== el);
+  plLoad(el, PL.k);
+  PL.els.forEach(x => { x.playbackRate = AU.speed; x.defaultPlaybackRate = AU.speed; });
+  try { el.currentTime = 0; } catch (e) {}
+  el.play().catch(() => { toast('Tap play again to start audio'); PL.playing = false; plBar(); });
+  plLoad(other, PL.k + 1);
+  PL.cur = [st.s, st.i]; PL.rep = st.a; PL.rrep = st.r;
+  if ('mediaSession' in navigator) navigator.mediaSession.metadata = new MediaMetadata({ title: `Surah ${st.s}, ayah ${st.i + 1}`, artist: (RECITERS.find(r => r[0] === AU.rec) || RECITERS[0])[1], album: 'Dhikr' });
   plFollow(); plBar();
 }
 function plEnded() {
   if (PL.el.src.startsWith('data:')) return;
-  if (PL.el.dataset.bas) { plPlay(true); return; }
-  const next = () => {
-    if (++PL.rep < AU.ayaRep) return plPlay(true);
-    PL.rep = 0;
-    if (++PL.k >= PL.q.length) {
-      if (++PL.rrep < AU.rangeRep) PL.k = 0;
-      else if (AU.range === 'all' && PL.q.length) { const [s, i] = PL.q[PL.q.length - 1]; return quranIndex().then(q => { const ns = i + 1 < q[s - 1].v.length ? [s, i + 1] : s < 114 ? [s + 1, 0] : null; if (ns) { PL.q = plQueue(ns[0], ns[1], q); PL.k = 0; plPlay(); } else plStop(); }); }
-      else return plStop();
-    }
-    plPlay();
+  const go = () => {
+    PL.k++; plMore();
+    if (PL.k >= PL.steps.length) return plStop();
+    PL.el = PL.els.find(x => x !== PL.el);
+    plGo();
   };
-  clearTimeout(PL.t); PL.t = setTimeout(next, AU.delay * 1000);
+  const st = PL.steps[PL.k];
+  clearTimeout(PL.t);
+  if (AU.delay && !st.bas) PL.t = setTimeout(go, AU.delay * 1000); else go();
 }
 function plToggle() {
   if (!PL.el || !PL.cur) return;
   if (PL.playing) { PL.el.pause(); clearTimeout(PL.t); PL.playing = false; } else { PL.el.play().catch(() => {}); PL.playing = true; }
   plBar();
 }
-function plStop() { if (PL.el) { PL.el.pause(); PL.el.removeAttribute('src'); } clearTimeout(PL.t); PL.playing = false; PL.cur = null; plBar(); plMark(); }
+function plStop() { PL.els.forEach(el => { el.pause(); el.removeAttribute('src'); el.dataset.k = ''; }); clearTimeout(PL.t); PL.playing = false; PL.cur = null; plBar(); plMark(); }
 async function plFollow() {
   if (!PL.cur) return;
   const q = await quranIndex(), pg = q[PL.cur[0] - 1].v[PL.cur[1]][1];
@@ -512,7 +539,7 @@ R.audio = async () => {
   document.querySelectorAll('[data-rec]').forEach(b => b.onclick = () => { AU.rec = b.dataset.rec; saveAU(); route(); });
   document.querySelectorAll('[data-tr]').forEach(b => b.onclick = () => { AU.tr = b.dataset.tr; saveAU(); route(); });
   document.querySelectorAll('[data-range]').forEach(b => b.onclick = () => { AU.range = b.dataset.range; saveAU(); route(); });
-  document.querySelectorAll('[data-k]').forEach(b => b.onclick = () => { const k = b.dataset.k, v = AO[k], j = Math.max(0, Math.min(v.length - 1, v.indexOf(AU[k]) + +b.dataset.d)); AU[k] = v[j]; saveAU(); if (k === 'speed' && PL.el) PL.el.playbackRate = AU.speed; route(); });
+  document.querySelectorAll('[data-k]').forEach(b => b.onclick = () => { const k = b.dataset.k, v = AO[k], j = Math.max(0, Math.min(v.length - 1, v.indexOf(AU[k]) + +b.dataset.d)); AU[k] = v[j]; saveAU(); if (k === 'speed') PL.els.forEach(x => x.playbackRate = AU.speed); route(); });
   const num = (id, lo, hi) => { const v = parseInt($(id).value, 10); return isNaN(v) || v < lo || v > hi ? null : v; };
   const savePages = () => { const a = num('#pf', 1, 604), b = num('#pt', 1, 604); $('#perr').textContent = a && b ? '' : 'Enter pages from 1 to 604'; if (a && b) { AU.pFrom = Math.min(a, b); AU.pTo = Math.max(a, b); saveAU(); } return !!(a && b); };
   const saveAyahs = () => { AU.sur = +$('#sur').value; const n = qq[AU.sur - 1].v.length, a = num('#af', 1, n), b = num('#at', 1, n); $('#aerr').textContent = a && b ? '' : `This surah has ${n} ayahs. Enter numbers from 1 to ${n}`; if (a && b) { AU.aFrom = Math.min(a, b); AU.aTo = Math.max(a, b); saveAU(); } return !!(a && b); };
@@ -596,7 +623,7 @@ function repeatSheet(page, refs, q) {
     const close = () => sh.classList.remove('show');
     sh.querySelector('.sbg').onclick = close; $('#rx').onclick = close;
     sh.querySelectorAll('[data-r]').forEach(b => b.onclick = () => { readFields(); AU.range = b.dataset.r; if (AU.range === 'pages' && AU.pFrom === 1 && AU.pTo === 1) AU.pFrom = AU.pTo = page; saveAU(); draw(); });
-    sh.querySelectorAll('[data-k]').forEach(b => b.onclick = () => { readFields(); const k = b.dataset.k, v = AO[k], j = Math.max(0, Math.min(v.length - 1, v.indexOf(AU[k]) + +b.dataset.d)); AU[k] = v[j]; saveAU(); if (k === 'speed' && PL.el) PL.el.playbackRate = AU.speed; draw(); });
+    sh.querySelectorAll('[data-k]').forEach(b => b.onclick = () => { readFields(); const k = b.dataset.k, v = AO[k], j = Math.max(0, Math.min(v.length - 1, v.indexOf(AU[k]) + +b.dataset.d)); AU[k] = v[j]; saveAU(); if (k === 'speed') PL.els.forEach(x => x.playbackRate = AU.speed); draw(); });
     $('#rr').onchange = () => { AU.rec = $('#rr').value; saveAU(); };
     $('#rt').onchange = () => { AU.tr = $('#rt').value; saveAU(); const y = scrollY; route().then(() => scrollTo(0, y)); };
     if ($('#rs')) $('#rs').onchange = () => { AU.sur = +$('#rs').value; const a = pageAy(AU.sur); AU.aFrom = a[0]; AU.aTo = a[a.length - 1]; saveAU(); draw(); };
@@ -652,7 +679,7 @@ R.p = async page => {
   const go = p => { if (p >= 1 && p <= 604) { slideDir = p > page ? 'next' : 'prev'; location.replace('#/p/' + p); } };
   $('#nx').onclick = () => go(page + 1); $('#pv').onclick = () => go(page - 1);
   swipe($('#pg'), () => go(page - 1), () => go(page + 1)); // Arabic order: swipe right for next page
-  $('#play').onclick = () => { if (PL.cur && PL.q.length) { plToggle(); $('#play').innerHTML = PL.playing ? '❚❚' : '▶'; } else plStart(fs, fi); };
+  $('#play').onclick = () => { if (PL.cur && PL.steps.length) { plToggle(); $('#play').innerHTML = PL.playing ? '❚❚' : '▶'; } else plStart(fs, fi); };
   document.querySelectorAll('.aya-b').forEach(b => b.onclick = () => plStart(+b.dataset.s, +b.dataset.i));
   plBar(); plMark(); if (AU.tr !== 'off') showTr(page);
   $('#rp').onclick = () => repeatSheet(page, refs, q);
@@ -874,6 +901,11 @@ setTimeout(() => syncPush(), 3000); // keep the notification service's copy of l
 })();
 
 // ---------- offline ----------
-if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
+if ('serviceWorker' in navigator && location.protocol === 'https:') {
+  // When a new version has installed, reload once so the update shows straight away
+  const hadSW = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.addEventListener('controllerchange', () => { if (hadSW && !window._reloaded) { window._reloaded = true; saveSpot(); location.reload(); } });
+  navigator.serviceWorker.register('sw.js').then(r => r.update()).catch(() => {});
+}
 // refresh countdowns when coming back to the app
 document.addEventListener('visibilitychange', () => { if (!document.hidden && /^#?\/?(prayer)?$/.test(location.hash.replace('#/', '')) ) route(); });
