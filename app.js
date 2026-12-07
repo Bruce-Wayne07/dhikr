@@ -778,9 +778,25 @@ async function route() {
   if (!/^#\/p\//.test(location.hash) && $('#player')) $('#player').remove();
   const parts = (location.hash.replace(/^#\/?/, '') || 'home').split('/');
   const fn = R[parts[0]] || R.home;
+  // keep a picture of the Qur'an page we are leaving, for the page-turn animation
+  const flip = slideDir && parts[0] === 'p' && $('#pg') && !matchMedia('(prefers-reduced-motion: reduce)').matches ? { dir: slideDir, node: $('.screen').cloneNode(true), y: scrollY } : null;
+  if (flip) slideDir = '';
   try { await fn(...parts.slice(1)); } catch (e) { console.error(e); app.innerHTML = `<div class="screen">${hdr('Something went wrong')}<p class="muted">${esc(e.message)}</p></div>`; }
   if (!/^(cards)$/.test(parts[0])) window.scrollTo(0, 0);
   if (slideDir) { const sc = $('.screen'); if (sc) { sc.classList.add('slide-' + slideDir); } slideDir = ''; }
+  if (flip) pageTurn(flip);
+}
+// Book-style page turn. The spine is on the right, as in a mushaf:
+// next page = the current page lifts from its left edge and turns over to the right;
+// previous page = the earlier page turns back over from the right.
+function pageTurn({ dir, node, y }) {
+  document.querySelectorAll('.flipov').forEach(x => x.remove());
+  const layer = (n, top, cls) => { const ov = document.createElement('div'); ov.className = 'flipov ' + cls; ov.style.zIndex = top;
+    const pg = document.createElement('div'); pg.className = 'flippg'; n.style.transform = `translateY(${-y}px)`; n.classList.remove('slide-next', 'slide-prev');
+    pg.appendChild(n); const sh = document.createElement('div'); sh.className = 'flipshade'; pg.appendChild(sh); ov.appendChild(pg); document.body.appendChild(ov); return ov; };
+  const done = els => setTimeout(() => els.forEach(e => e.remove()), 800);
+  if (dir === 'next') done([layer(node, 45, 'turn-out')]);
+  else { const under = layer(node, 44, 'still'), cur = $('.screen').cloneNode(true); y = 0; done([under, layer(cur, 45, 'turn-in')]); }
 }
 function saveSpot() { if (location.hash && location.hash !== '#/') store.set('spot', { h: location.hash, y: window.scrollY, t: Date.now() }); else store.set('spot', null); }
 window.addEventListener('pagehide', saveSpot);
