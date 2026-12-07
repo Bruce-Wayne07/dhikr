@@ -409,14 +409,22 @@ function plQueue(s, i, q) {
   }
   return out;
 }
+// iPhones only allow audio that starts inside the tap itself, so the player is created and
+// started (with a tiny silent sound) straight away, before anything is awaited.
+const SILENT = 'data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=';
+function plUnlock() {
+  if (!PL.el) {
+    PL.el = new Audio(); PL.el.preload = 'auto'; PL.el.setAttribute('playsinline', '');
+    PL.el.addEventListener('ended', plEnded);
+    PL.el.addEventListener('error', () => { if (!PL.el.src.startsWith('data:')) { toast('Audio needs an internet connection'); plStop(); } });
+  }
+  if (!PL.unlocked) { try { PL.el.src = SILENT; PL.el.dataset.bas = ''; const p = PL.el.play(); if (p) p.catch(() => {}); PL.unlocked = true; } catch (e) {} }
+}
+document.addEventListener('click', e => { if (e.target.closest('#play, .aya-b, #rgo, #aostart, #plp')) plUnlock(); }, true);
 async function plStart(s, i) {
+  plUnlock();
   const q = await quranIndex();
   PL.q = plQueue(s, i, q); PL.k = 0; PL.rep = 0; PL.rrep = 0; PL.playing = true;
-  if (!PL.el) {
-    PL.el = new Audio(); PL.el.preload = 'auto';
-    PL.el.addEventListener('ended', plEnded);
-    PL.el.addEventListener('error', () => { toast('Audio needs an internet connection'); plStop(); });
-  }
   plPlay();
 }
 function plPlay(basmala) {
@@ -429,6 +437,7 @@ function plPlay(basmala) {
   plFollow(); plBar();
 }
 function plEnded() {
+  if (PL.el.src.startsWith('data:')) return;
   if (PL.el.dataset.bas) { plPlay(true); return; }
   const next = () => {
     if (++PL.rep < AU.ayaRep) return plPlay(true);
