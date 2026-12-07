@@ -236,8 +236,8 @@ R.r = async (set, idx) => {
     <button class="counter ${n >= it.count ? 'done' : ''}" id="cnt">${n >= it.count ? 'Done ✓' : 'Tap · ' + n + ' / ' + it.count}</button>
     <button class="circ ${isFav ? 'on' : ''}" id="fav" aria-label="Favourite" style="color:${isFav ? 'var(--accent)' : 'inherit'}">${isFav ? I.starF : I.star}</button>
   </div></div>`;
-  const go = i => { if (i >= 0 && i < items.length) { slideDir = i > idx ? 'next' : 'prev'; location.replace('#/r/' + set + '/' + i); } };
-  swipe($('#rd'), () => go(idx - 1), () => go(idx + 1)); // swipe right for the next one
+  const go = i => { if (i >= 0 && i < items.length) { slideDir = i > idx ? 'fwd' : 'back'; location.replace('#/r/' + set + '/' + i); } };
+  swipe($('#rd'), () => go(idx + 1), () => go(idx - 1)); // swipe left for the next one, like the Next button on the right
   $('#nx').onclick = () => go(idx + 1); $('#pv').onclick = () => go(idx - 1);
   $('#eye').onclick = () => { const on = !(S.showTr || S.showEn); S.showTr = on; S.showEn = on; saveS(); route(); };
   $('#cnt').onclick = () => {
