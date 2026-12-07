@@ -1,4 +1,4 @@
-const V = 'dhikr-v14';
+const V = 'dhikr-v16';
 const FILES = ['./', 'index.html', 'style.css', 'app.js', 'adhan.js', 'manifest.json',
   'quran.json', 'athkar.json', 'duas.json', 'cards.json', 'words.json',
   'hafs.ttf', 'amiri-quran.woff2', 'amiri.woff2', 'amiri-bold.woff2',
@@ -11,4 +11,19 @@ self.addEventListener('fetch', e => {
   e.respondWith(caches.match(e.request, { ignoreSearch: true }).then(r => r || fetch(e.request).then(res => {
     const copy = res.clone(); caches.open(V).then(c => c.put(e.request, copy)); return res;
   })).catch(() => caches.match('index.html')));
+});
+
+// Notifications from the Dhikr notification service
+self.addEventListener('push', e => {
+  let m = { title: 'Dhikr', body: '', url: '#/' };
+  try { m = Object.assign(m, e.data.json()); } catch (x) {}
+  e.waitUntil(self.registration.showNotification(m.title, { body: m.body, icon: 'icon-192.png', badge: 'icon-192.png', tag: m.title, data: { url: m.url } }));
+});
+self.addEventListener('notificationclick', e => {
+  e.notification.close();
+  const url = new URL('./' + ((e.notification.data && e.notification.data.url) || ''), self.registration.scope).href;
+  e.waitUntil(self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(cs => {
+    for (const c of cs) { if ('focus' in c) { c.navigate(url).catch(() => {}); return c.focus(); } }
+    return self.clients.openWindow(url);
+  }));
 });

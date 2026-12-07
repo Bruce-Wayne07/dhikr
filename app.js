@@ -94,7 +94,7 @@ function locate(done) {
   toast('Finding your location…');
   navigator.geolocation.getCurrentPosition(p => {
     S.loc = { lat: +p.coords.latitude.toFixed(4), lng: +p.coords.longitude.toFixed(4), name: S.loc && S.loc.name || '' };
-    saveS(); toast('Location saved'); done && done();
+    saveS(); if (typeof syncPush === 'function') syncPush(); toast('Location saved'); done && done();
   }, () => toast('Location was not allowed. You can type it in Settings.'), { enableHighAccuracy: false, timeout: 15000, maximumAge: 600000 });
 }
 
@@ -204,8 +204,8 @@ R.duas = async () => {
   const rows = [['after', 'After Prayer', 'أذكار بعد الصلاة', d.after.length], ['sleep', 'Before Sleep', 'أذكار النوم', d.sleep.length], ['waking', 'On Waking', 'أذكار الاستيقاظ', d.waking.length],
     ['quran', "Du'as from the Qur'an", 'أدعية من القرآن', d.quran.length], ['daily', "Daily Du'as", 'أدعية يومية', d.daily.length],
     ['travel', 'Travel & Weather', 'السفر والمطر', d.travel.length], ['illness', 'Illness & Ruqyah', 'المرض والرقية', d.illness.length]];
-  app.innerHTML = `<div class="screen">${hdr("Adhkar & Du'as")}<div class="list">
-    ${rows.map(([k, t, ar, n]) => `<a class="item" href="#/l/${k}"><div><div class="t">${t}</div><div class="s">${n} ${n === 1 ? 'item' : 'items'}</div></div><span class="ar">${ar}</span></a>`).join('')}
+  app.innerHTML = `<div class="screen">${hdr("Adhkar & Du'as")}<div class="tlist">
+    ${rows.map(([k, t, ar, n]) => `<a class="trow" href="#/l/${k}">${ORN}<span class="tt">${t}<small class="tar">${ar}</small></span><span class="tc">(${n})</span></a>`).join('')}
   </div><p class="muted">Only narrations graded sahih or hasan are included. Each one shows its source and grading.</p></div>${navBar()}`;
 };
 
@@ -261,12 +261,13 @@ R.r = async (set, idx) => {
   };
 };
 
+const ORN = '<svg class="orn" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 .8l4.4 4.4L12 9.6 7.6 5.2zM12 14.4l4.4 4.4-4.4 4.4-4.4-4.4zM5.2 7.6L9.6 12l-4.4 4.4L.8 12zM18.8 7.6l4.4 4.4-4.4 4.4-4.4-4.4z"/></svg>';
 R.l = async set => {
   const items = await setItems(set);
   const title = set === 'favs' ? 'Favourites' : SETS[set].title;
-  app.innerHTML = `<div class="screen">${hdr(title, undefined, ['morning', 'evening'].includes(set) ? '#/' : set === 'favs' ? '#/favs' : '#/duas')}<div class="list">
+  app.innerHTML = `<div class="screen">${hdr(title, undefined, ['morning', 'evening'].includes(set) ? '#/' : set === 'favs' ? '#/favs' : '#/duas')}<div class="tlist">
     ${items.map((it, i) => { const s = it._set || set, ri = it._id ? +it._id.split(':')[1] : i, done = (counts(s)[ri] || 0) >= it.count;
-      return `<a class="item ${done ? 'now' : ''}" href="#/r/${set}/${i}"><span class="n">${done ? '✓' : i + 1}</span><div style="flex:1;min-width:0">${it.title ? `<div class="t">${esc(it.title)}</div>` : ''}<div class="ar qf" style="font-size:19px;line-height:1.9;color:var(--body);overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical">${arHtml(it.ar.split('\n').pop().replace(/\s*﴿[٠-٩]+﴾/g, ''))}</div>${it.count > 1 ? `<div class="s">× ${it.count}</div>` : ''}</div></a>`; }).join('')}
+      return `<a class="trow ${done ? 'done' : ''}" href="#/r/${set}/${i}">${done ? '<span class="orn ok">✓</span>' : ORN}<span class="tt">${esc(it.title || it.en.split(/[.,;]/)[0])}</span><span class="tc">(${it.count > 1 ? '×' + it.count : 1})</span></a>`; }).join('')}
   </div></div>`;
 };
 
@@ -731,6 +732,43 @@ R.search = async () => {
 };
 
 // ----- settings -----
+// ---------- notifications (sent by the Dhikr notification service) ----------
+const PUSH_URL = 'PUSH_URL_HERE';
+if (!S.notif) S.notif = { on: false, pre: 20, adhan: true, morning: true, evening: true, kahf: true, fast: true };
+const pushReady = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+const isInstalled = () => navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
+const u8 = s => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((s.length + 3) % 4)), c => c.charCodeAt(0));
+async function pushSub(create) {
+  const reg = await navigator.serviceWorker.ready;
+  let sub = await reg.pushManager.getSubscription();
+  if (!sub && create) {
+    const { key } = await fetch(PUSH_URL + '/vapid').then(r => r.json());
+    sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: u8(key) });
+  }
+  return sub;
+}
+async function syncPush() {
+  if (PUSH_URL.includes('HERE') || !S.notif.on || !S.loc || !pushReady()) return;
+  try {
+    const sub = await pushSub(false); if (!sub) return;
+    const N = S.notif;
+    await fetch(PUSH_URL + '/subscribe', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sub: sub.toJSON(), lat: S.loc.lat, lng: S.loc.lng, tz: Intl.DateTimeFormat().resolvedOptions().timeZone,
+      prefs: { pre: N.pre, adhan: N.adhan, morning: N.morning, evening: N.evening, kahf: N.kahf, fast: N.fast } }) });
+  } catch (e) { console.warn('push sync', e); }
+}
+async function notifOn() {
+  if (!pushReady() || !isInstalled()) { toast('Add Dhikr to your Home Screen first, then open it from there'); return false; }
+  if (!S.loc) { toast('Set your location first, so the times are right'); return false; }
+  const perm = await Notification.requestPermission();
+  if (perm !== 'granted') { toast('Notifications are off for Dhikr in your iPhone Settings'); return false; }
+  try { await pushSub(true); S.notif.on = true; saveS(); await syncPush(); toast('Notifications are on'); return true; }
+  catch (e) { toast('Could not turn on notifications. Check your internet and try again'); return false; }
+}
+async function notifOff() {
+  try { const sub = await pushSub(false); if (sub) { await fetch(PUSH_URL + '/unsubscribe', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ endpoint: sub.endpoint }) }); await sub.unsubscribe(); } } catch (e) {}
+  S.notif.on = false; saveS(); toast('Notifications are off');
+}
+
 R.settings = () => {
   const sw = (id, on, t, s) => `<button class="set" id="${id}"><div style="text-align:left"><div class="t">${t}</div>${s ? `<div class="s">${s}</div>` : ''}</div><span class="sw ${on ? 'on' : ''}"></span></button>`;
   app.innerHTML = `<div class="screen"><div class="top"><h1>Settings</h1></div>
@@ -743,6 +781,18 @@ R.settings = () => {
       <button class="btn" id="saveloc">Save</button></div>
     <div class="muted" style="margin-top:-4px">Or pick a city:</div>
     <div class="seg" style="flex-wrap:wrap">${CITIES.map((c, i) => `<button data-city="${i}" class="${S.loc && S.loc.name === c[0] ? 'on' : ''}">${c[0]}</button>`).join('')}</div>
+    ${PUSH_URL.includes('HERE') ? '' : `<div class="lbl" style="margin:4px 0 0">NOTIFICATIONS</div>
+    <div class="card" style="display:flex;flex-direction:column;gap:10px">
+      ${S.notif.on ? '<div class="t" style="color:var(--accent2)">Notifications are on</div>' : `<div class="muted">${isInstalled() ? 'Get reminders for prayer times and athkar, even when the app is closed.' : 'To get notifications, add Dhikr to your Home Screen (Share, then Add to Home Screen) and open it from there.'}</div>`}
+      <button class="btn ${S.notif.on ? '' : 'pri'}" id="n_on">${S.notif.on ? 'Turn off notifications' : 'Turn on notifications'}</button>
+      ${S.notif.on ? '<button class="btn" id="n_test">Send a test notification</button>' : ''}
+    </div>
+    <div class="set" style="flex-direction:column;align-items:stretch;gap:10px"><div style="text-align:left"><div class="t">Before each prayer</div><div class="s">A reminder before the adhan time</div></div><div class="seg">${[[0, 'Off'], [10, '10m'], [20, '20m'], [30, '30m']].map(([v, l]) => `<button data-pre="${v}" class="${S.notif.pre === v ? 'on' : ''}">${l}</button>`).join('')}</div></div>
+    ${sw('n_adhan', S.notif.adhan, 'At the adhan time', 'Your iPhone plays its normal notification sound, as web apps cannot play the adhan.')}
+    ${sw('n_morning', S.notif.morning, 'Morning athkar', 'About 20 minutes after Fajr')}
+    ${sw('n_evening', S.notif.evening, 'Evening athkar', '30 minutes after ʿAṣr')}
+    ${sw('n_kahf', S.notif.kahf, 'Friday: Sūrat al-Kahf', 'Friday morning')}
+    ${sw('n_fast', S.notif.fast, 'Sunnah fasting', 'The night before Mondays, Thursdays and the white days')}`}
     <div class="lbl" style="margin:4px 0 0">READING</div>
     ${sw('s_tr', S.showTr, 'Show transliteration')}
     ${sw('s_en', S.showEn, 'Show translation')}
@@ -756,14 +806,18 @@ R.settings = () => {
     <p class="muted">Prayer times use the Umm al-Qura method. The Qur'an text is the Uthmani script (Ḥafṣ). Athkar and du'as include only narrations graded sahih or hasan, with the source shown on each.</p>
   </div>${navBar('settings')}`;
   $('#gps').onclick = () => locate(route);
-  document.querySelectorAll('[data-city]').forEach(b => b.onclick = () => { const c = CITIES[+b.dataset.city]; S.loc = { lat: c[1], lng: c[2], name: c[0] }; saveS(); toast('Location set to ' + c[0]); route(); });
+  document.querySelectorAll('[data-city]').forEach(b => b.onclick = () => { const c = CITIES[+b.dataset.city]; S.loc = { lat: c[1], lng: c[2], name: c[0] }; saveS(); syncPush(); toast('Location set to ' + c[0]); route(); });
   $('#saveloc').onclick = () => {
     const lat = parseFloat($('#lat').value), lng = parseFloat($('#lng').value);
     if (isNaN(lat) || isNaN(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) { toast('Check the latitude and longitude'); return; }
-    S.loc = { lat, lng, name: $('#lname').value.trim() }; saveS(); toast('Location saved'); route();
+    S.loc = { lat, lng, name: $('#lname').value.trim() }; saveS(); syncPush(); toast('Location saved'); route();
   };
   const tog = (id, k) => $('#' + id).onclick = () => { S[k] = !S[k]; saveS(); route(); };
   tog('s_tr', 'showTr'); tog('s_en', 'showEn'); tog('s_auto', 'autoNext'); tog('s_vib', 'vibrate');
+  if ($('#n_on')) ['adhan', 'morning', 'evening', 'kahf', 'fast'].forEach(k => $('#n_' + k).onclick = () => { S.notif[k] = !S.notif[k]; saveS(); syncPush(); route(); });
+  document.querySelectorAll('[data-pre]').forEach(b => b.onclick = () => { S.notif.pre = +b.dataset.pre; saveS(); syncPush(); route(); });
+  if ($('#n_on')) $('#n_on').onclick = async () => { if (S.notif.on) await notifOff(); else await notifOn(); route(); };
+  if ($('#n_test')) $('#n_test').onclick = async () => { try { const sub = await pushSub(false); const r = await fetch(PUSH_URL + '/test', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sub: sub.toJSON() }) }).then(r => r.json()); toast(r.status < 300 ? 'Sent. It should arrive in a few seconds' : 'The test did not go through'); } catch (e) { toast('The test did not go through'); } };
   document.querySelectorAll('[data-fs]').forEach(b => b.onclick = () => { S.fs = +b.dataset.fs; saveS(); document.documentElement.style.setProperty('--fs', S.fs); route(); });
   $('#rw').onclick = () => { Object.keys(localStorage).filter(x => /^dk_(learned|pos|order|set)_w80/.test(x)).forEach(x => localStorage.removeItem(x)); toast('Reset'); };
   $('#rn').onclick = () => { ['learned_', 'pos_', 'order_'].forEach(p => store.set(p + 'names', null)); toast('Reset'); };
@@ -803,6 +857,7 @@ window.addEventListener('pagehide', saveSpot);
 document.addEventListener('visibilitychange', () => { if (document.hidden) saveSpot(); });
 window.addEventListener('scroll', () => { clearTimeout(window._sp); window._sp = setTimeout(saveSpot, 400); }, { passive: true });
 window.addEventListener('hashchange', route);
+setTimeout(() => syncPush(), 3000); // keep the notification service's copy of location and settings up to date
 (async () => {
   const sp = store.get('spot', null);
   if ((!location.hash || location.hash === '#/') && sp && sp.h) { history.replaceState(null, '', sp.h); await route(); setTimeout(() => window.scrollTo(0, sp.y || 0), 60); }

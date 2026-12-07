@@ -190,3 +190,14 @@ select.small{height:40px;border-radius:10px;background:var(--card2);border:1px s
 .slide-fwd{animation:slideFwd .26s ease-out}.slide-back{animation:slideBack .26s ease-out}
 @keyframes slideFwd{from{opacity:.2;transform:translateX(40px)}to{opacity:1;transform:none}}
 @keyframes slideBack{from{opacity:.2;transform:translateX(-40px)}to{opacity:1;transform:none}}
+/* lists like Hisn al-Muslim: ornament, English name, count */
+.tlist{display:flex;flex-direction:column;margin:0 -16px}
+.trow{display:flex;align-items:center;gap:16px;padding:18px 20px;border-bottom:1px solid var(--line);color:var(--hi);text-decoration:none}
+.trow:first-child{border-top:1px solid var(--line)}
+.trow:active{background:var(--card)}
+.trow .orn{flex:none;width:24px;height:24px;fill:var(--accent);display:flex;align-items:center;justify-content:center}
+.trow .orn.ok{color:var(--accent);font-weight:700;font-size:18px}
+.trow .tt{flex:1;font-size:16px;font-weight:500;line-height:1.4}
+.trow .tc{flex:none;font-size:14px;color:var(--mute)}
+.trow.done .tt{color:var(--body)}
+.trow .tar{display:block;font-family:Hafs,Amiri,serif;font-size:15px;font-weight:400;color:var(--mute);margin-top:2px}
