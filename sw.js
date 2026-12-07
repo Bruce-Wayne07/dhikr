@@ -1,4 +1,4 @@
-const V = 'dhikr-v18';
+const V = 'dhikr-v19';
 const FILES = ['./', 'index.html', 'style.css', 'app.js', 'adhan.js', 'manifest.json',
   'quran.json', 'athkar.json', 'duas.json', 'cards.json', 'words.json',
   'hafs.ttf', 'amiri-quran.woff2', 'amiri.woff2', 'amiri-bold.woff2',

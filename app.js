@@ -361,10 +361,11 @@ R.quran = async (tab = 'surah') => {
 };
 // ----- Qur'an audio (ayah by ayah, needs internet) -----
 const RECITERS = [
-  ['maher', 'Maher al-Muaiqly', 'ماهر المعيقلي', 'MaherAlMuaiqly128kbps'],
-  ['dossari', 'Yasser ad-Dossari', 'ياسر الدوسري', 'Yasser_Ad-Dussary_128kbps'],
-  ['sudais', 'Abdur-Rahman as-Sudais', 'عبد الرحمن السديس', 'Abdurrahmaan_As-Sudais_192kbps'],
-  ['juhani', 'Abdullah Awad al-Juhani', 'عبد الله عواد الجهني', 'Abdullaah_3awwaad_Al-Juhaynee_128kbps'],
+  // [id, English name, Arabic name, everyayah folder (old), mp3quran timing id, full-surah folder]
+  ['maher', 'Maher al-Muaiqly', 'ماهر المعيقلي', 'MaherAlMuaiqly128kbps', 133, 'maher-muaiqly/r3'],
+  ['dossari', 'Yasser ad-Dossari', 'ياسر الدوسري', 'Yasser_Ad-Dussary_128kbps', 92, 'yasser-dosari/r1'],
+  ['sudais', 'Abdur-Rahman as-Sudais', 'عبد الرحمن السديس', 'Abdurrahmaan_As-Sudais_192kbps', 54, 'abdulrahman-sudais/r1'],
+  ['juhani', 'Abdullah Awad al-Juhani', 'عبد الله عواد الجهني', 'Abdullaah_3awwaad_Al-Juhaynee_128kbps', 62, 'abdullah-juhani/r1'],
 ];
 const AU = Object.assign({ rec: 'maher', range: 'page', n: 10, rangeRep: 1, ayaRep: 1, delay: 0, speed: 1, pFrom: 1, pTo: 1, sur: 1, aFrom: 1, aTo: 7 }, store.get('audio', {}));
 const TRS = [['off', 'Hide'], ['en.sahih', 'Saheeh International'], ['en.pickthall', 'Pickthall (1930)']];
@@ -393,7 +394,7 @@ const CUSTOM = () => AU.range === 'pages' || AU.range === 'ayahs';
 const saveAU = () => store.set('audio', AU);
 const p3 = n => String(n).padStart(3, '0');
 const ayaUrl = (s, a) => `https://everyayah.com/data/${(RECITERS.find(r => r[0] === AU.rec) || RECITERS[0])[3]}/${p3(s)}${p3(a)}.mp3`;
-const PL = { els: [], el: null, steps: [], k: 0, rep: 0, rrep: 0, playing: false, cur: null, t: null, qi: null };
+const PL = { els: [], el: null, queue: [], pos: 0, rep: 0, rrep: 0, playing: false, cur: null, t: null, qi: null, T: null, busy: false };
 function plQueue(s, i, q) {
   const out = [];
   if (AU.range === 'pages') { const a = Math.min(AU.pFrom, AU.pTo), b = Math.max(AU.pFrom, AU.pTo); for (let pg = a; pg <= b; pg++) out.push(...PAGES[pg]); return out; }
@@ -409,14 +410,27 @@ function plQueue(s, i, q) {
   }
   return out;
 }
+// The Qur'an plays from each sheikh's full-surah recording (mp3quran.net), exactly as he recited it,
+// with ayah timings used to highlight, start from any ayah, repeat and stop. When the next ayah
+// follows on, the recording simply keeps going, so the recitation flows with no added pauses.
 // iPhones only allow audio that starts inside the tap itself, so the players are created and
 // started (with a tiny silent sound) straight away, before anything is awaited.
-// Two players take turns: while one recites, the other is already loading the next ayah,
-// so there is no gap waiting for the next file to download.
 const SILENT = 'data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=';
+const recNow = () => RECITERS.find(r => r[0] === AU.rec) || RECITERS[0];
+const surahUrl = s => `https://cdn.mp3quran.net/audio/${recNow()[5]}/${p3(s)}.mp3`;
+async function timings(s) {
+  const key = 'tm_' + AU.rec + '_' + s; let t = store.get(key, null);
+  if (!t) {
+    const j = await fetch(`https://mp3quran.net/api/v3/ayat_timing?surah=${s}&read=${recNow()[4]}`).then(r => r.json());
+    t = []; j.filter(x => x.ayah >= 1).forEach(x => { t[x.ayah - 1] = [x.start_time, x.end_time]; });
+    store.set(key, t);
+  }
+  return t;
+}
 function plMakeEl() {
   const el = new Audio(); el.preload = 'auto'; el.setAttribute('playsinline', '');
-  el.addEventListener('ended', () => { if (el === PL.el) plEnded(); });
+  el.addEventListener('ended', () => { if (el === PL.el && PL.playing) plAyahEnd(true); });
+  el.addEventListener('timeupdate', () => { if (el === PL.el) plWatch(); });
   el.addEventListener('error', () => { if (el === PL.el && el.src && !el.src.startsWith('data:')) { toast('Audio needs an internet connection'); plStop(); } });
   return el;
 }
@@ -425,65 +439,82 @@ function plUnlock() {
   if (!PL.unlocked) { PL.els.forEach(el => { try { el.src = SILENT; const p = el.play(); if (p) p.catch(() => {}); } catch (e) {} }); PL.unlocked = true; }
 }
 document.addEventListener('click', e => { if (e.target.closest('#play, .aya-b, #rgo, #aostart, #plp')) plUnlock(); }, true);
-// The whole recitation as a list of files, with the repeats and the bismillah already in place
-function plSteps(queue) {
-  const out = [];
-  for (let r = 0; r < AU.rangeRep; r++) for (const [s, i] of queue) for (let a = 0; a < AU.ayaRep; a++) {
-    if (a === 0 && i === 0 && s !== 1 && s !== 9) out.push({ s, i, bas: true, r, a });
-    out.push({ s, i, r, a });
-  }
-  return out;
-}
-const plUrl = st => st.bas ? ayaUrl(1, 1) : ayaUrl(st.s, st.i + 1);
-function plLoad(el, k) {
-  if (k < PL.steps.length) { if (el.dataset.k !== String(k)) { el.src = plUrl(PL.steps[k]); el.dataset.k = k; el.load(); } }
-  else { el.removeAttribute('src'); el.dataset.k = ''; }
-}
-function plMore() {
-  // "Keep going": add the next stretch before we reach the end, so loading stays ahead
-  if (AU.range !== 'all' || PL.k + 2 < PL.steps.length || !PL.qi || !PL.steps.length) return;
-  const last = PL.steps[PL.steps.length - 1], q = PL.qi;
-  const ns = last.i + 1 < q[last.s - 1].v.length ? [last.s, last.i + 1] : last.s < 114 ? [last.s + 1, 0] : null;
-  if (ns) PL.steps.push(...plSteps(plQueue(ns[0], ns[1], q)));
+const elSurah = el => el.dataset.s ? +el.dataset.s : 0;
+function loadSurah(el, s) { if (elSurah(el) !== s) { el.src = surahUrl(s); el.dataset.s = s; el.load(); } }
+function seekWhenReady(el, ms) {
+  return new Promise(res => {
+    const go = () => { try { el.currentTime = ms / 1000; } catch (e) {} res(); };
+    if (el.readyState >= 1) go(); else el.addEventListener('loadedmetadata', go, { once: true });
+  });
 }
 async function plStart(s, i) {
   plUnlock();
   const q = await quranIndex(); PL.qi = q;
-  PL.steps = plSteps(plQueue(s, i, q)); PL.k = 0; PL.playing = true;
-  PL.els.forEach(el => { el.pause(); el.dataset.k = ''; });
-  PL.el = PL.els[0];
-  plGo();
+  PL.queue = plQueue(s, i, q); PL.pos = 0; PL.rep = 0; PL.rrep = 0; PL.playing = true; PL.busy = false;
+  PL.els.forEach(el => { el.pause(); });
+  await plJump(true);
 }
-function plGo() {
-  plMore();
-  const st = PL.steps[PL.k], el = PL.el, other = PL.els.find(x => x !== el);
-  plLoad(el, PL.k);
-  PL.els.forEach(x => { x.playbackRate = AU.speed; x.defaultPlaybackRate = AU.speed; });
-  try { el.currentTime = 0; } catch (e) {}
-  el.play().catch(() => { toast('Tap play again to start audio'); PL.playing = false; plBar(); });
-  plLoad(other, PL.k + 1);
-  PL.cur = [st.s, st.i]; PL.rep = st.a; PL.rrep = st.r;
-  if ('mediaSession' in navigator) navigator.mediaSession.metadata = new MediaMetadata({ title: `Surah ${st.s}, ayah ${st.i + 1}`, artist: (RECITERS.find(r => r[0] === AU.rec) || RECITERS[0])[1], album: 'Dhikr' });
+// Jump to the ayah at PL.pos (switching surah file if needed) and play
+async function plJump(fromRangeStart) {
+  const [s, i] = PL.queue[PL.pos];
+  PL.busy = true;
+  let T; try { T = await timings(s); } catch (e) { toast('Audio needs an internet connection'); PL.busy = false; return plStop(); }
+  PL.T = T;
+  const other = PL.els.find(x => x !== PL.el);
+  if (elSurah(PL.el) !== s && elSurah(other) === s) PL.el = other;
+  PL.els.forEach(x => { if (x !== PL.el) x.pause(); });
+  loadSurah(PL.el, s);
+  const withBas = i === 0 && s !== 1 && s !== 9 && PL.rep === 0;
+  await seekWhenReady(PL.el, withBas ? 0 : T[i][0]);
+  PL.el.playbackRate = AU.speed; PL.el.defaultPlaybackRate = AU.speed;
+  if (PL.playing) PL.el.play().catch(() => { toast('Tap play again to start audio'); PL.playing = false; plBar(); });
+  PL.busy = false;
+  plShow(); plPreload();
+}
+function plShow() {
+  const [s, i] = PL.queue[PL.pos]; PL.cur = [s, i];
+  if ('mediaSession' in navigator) navigator.mediaSession.metadata = new MediaMetadata({ title: `Surah ${s}, ayah ${i + 1}`, artist: recNow()[1], album: 'Dhikr' });
   plFollow(); plBar();
 }
-function plEnded() {
-  if (PL.el.src.startsWith('data:')) return;
-  const go = () => {
-    PL.k++; plMore();
-    if (PL.k >= PL.steps.length) return plStop();
-    PL.el = PL.els.find(x => x !== PL.el);
-    plGo();
-  };
-  const st = PL.steps[PL.k];
-  clearTimeout(PL.t);
-  if (AU.delay && !st.bas) PL.t = setTimeout(go, AU.delay * 1000); else go();
+// If the next ayah is in a different surah, start loading that surah in the other player
+function plPreload() {
+  const nx = PL.queue[PL.pos + 1]; if (!nx || nx[0] === PL.queue[PL.pos][0]) return;
+  const other = PL.els.find(x => x !== PL.el); loadSurah(other, nx[0]); timings(nx[0]).catch(() => {});
+}
+function plMore() {
+  if (AU.range !== 'all' || PL.pos + 2 < PL.queue.length || !PL.qi) return;
+  const [ls, li] = PL.queue[PL.queue.length - 1], q = PL.qi;
+  const ns = li + 1 < q[ls - 1].v.length ? [ls, li + 1] : ls < 114 ? [ls + 1, 0] : null;
+  if (ns) PL.queue.push(...plQueue(ns[0], ns[1], q));
+}
+setInterval(() => { if (PL.playing && PL.el && !PL.el.paused) plWatch(); }, 60);
+function plWatch() {
+  if (!PL.playing || PL.busy || !PL.T || !PL.queue || !PL.queue[PL.pos]) return;
+  const [s, i] = PL.queue[PL.pos];
+  if (elSurah(PL.el) !== s || !PL.T[i]) return;
+  if (PL.el.currentTime * 1000 >= PL.T[i][1] - 30) plAyahEnd(false);
+}
+function plAyahEnd(fileEnded) {
+  if (PL.busy) return;
+  const [s, i] = PL.queue[PL.pos];
+  const after = act => { if (AU.delay) { PL.el.pause(); PL.busy = true; clearTimeout(PL.t); PL.t = setTimeout(() => { PL.busy = false; act(); }, AU.delay * 1000); } else act(); };
+  if (PL.rep + 1 < AU.ayaRep) { PL.rep++; return after(() => plJump()); }
+  PL.rep = 0; plMore();
+  if (PL.pos + 1 >= PL.queue.length) {
+    if (PL.rrep + 1 < AU.rangeRep) { PL.rrep++; PL.pos = 0; return after(() => plJump(true)); }
+    return plStop();
+  }
+  const [ns, ni] = PL.queue[PL.pos + 1];
+  PL.pos++;
+  if (ns === s && ni === i + 1 && !AU.delay && !fileEnded) { plShow(); plPreload(); return; } // just keep playing: natural flow
+  after(() => plJump());
 }
 function plToggle() {
   if (!PL.el || !PL.cur) return;
-  if (PL.playing) { PL.el.pause(); clearTimeout(PL.t); PL.playing = false; } else { PL.el.play().catch(() => {}); PL.playing = true; }
+  if (PL.playing) { PL.el.pause(); clearTimeout(PL.t); PL.playing = false; } else { PL.playing = true; PL.busy = false; PL.el.play().catch(() => {}); }
   plBar();
 }
-function plStop() { PL.els.forEach(el => { el.pause(); el.removeAttribute('src'); el.dataset.k = ''; }); clearTimeout(PL.t); PL.playing = false; PL.cur = null; plBar(); plMark(); }
+function plStop() { PL.els.forEach(el => { el.pause(); }); clearTimeout(PL.t); PL.playing = false; PL.busy = false; PL.cur = null; plBar(); plMark(); }
 async function plFollow() {
   if (!PL.cur) return;
   const q = await quranIndex(), pg = q[PL.cur[0] - 1].v[PL.cur[1]][1];
@@ -535,8 +566,8 @@ R.audio = async () => {
     ${step('speed', 'Playback speed', 'How fast the recitation plays', AU.speed.toFixed(2).replace(/0$/, '') + 'x', AO.speed)}
     ${CUSTOM() ? '<button class="btn pri" id="aostart">▶ Start repeating</button>' : ''}
     <button class="btn" id="aodef">Reset to default</button>
-    <p class="muted">Tap the play button on any Qur'an page, or tap an ayah number to start from that ayah. Audio streams from everyayah.com, so it needs internet.</p></div>${navBar('settings')}`;
-  document.querySelectorAll('[data-rec]').forEach(b => b.onclick = () => { AU.rec = b.dataset.rec; saveAU(); route(); });
+    <p class="muted">Tap the play button on any Qur'an page, or tap an ayah number to start from that ayah. Audio streams each sheikh's full-surah recording from mp3quran.net, so it needs internet. Maher al-Muaiqly's recording here is his mujawwad (melodic) one.</p></div>${navBar('settings')}`;
+  document.querySelectorAll('[data-rec]').forEach(b => b.onclick = () => { AU.rec = b.dataset.rec; saveAU(); PL.els.forEach(el => el.dataset.s = ''); route(); });
   document.querySelectorAll('[data-tr]').forEach(b => b.onclick = () => { AU.tr = b.dataset.tr; saveAU(); route(); });
   document.querySelectorAll('[data-range]').forEach(b => b.onclick = () => { AU.range = b.dataset.range; saveAU(); route(); });
   document.querySelectorAll('[data-k]').forEach(b => b.onclick = () => { const k = b.dataset.k, v = AO[k], j = Math.max(0, Math.min(v.length - 1, v.indexOf(AU[k]) + +b.dataset.d)); AU[k] = v[j]; saveAU(); if (k === 'speed') PL.els.forEach(x => x.playbackRate = AU.speed); route(); });
@@ -624,7 +655,7 @@ function repeatSheet(page, refs, q) {
     sh.querySelector('.sbg').onclick = close; $('#rx').onclick = close;
     sh.querySelectorAll('[data-r]').forEach(b => b.onclick = () => { readFields(); AU.range = b.dataset.r; if (AU.range === 'pages' && AU.pFrom === 1 && AU.pTo === 1) AU.pFrom = AU.pTo = page; saveAU(); draw(); });
     sh.querySelectorAll('[data-k]').forEach(b => b.onclick = () => { readFields(); const k = b.dataset.k, v = AO[k], j = Math.max(0, Math.min(v.length - 1, v.indexOf(AU[k]) + +b.dataset.d)); AU[k] = v[j]; saveAU(); if (k === 'speed') PL.els.forEach(x => x.playbackRate = AU.speed); draw(); });
-    $('#rr').onchange = () => { AU.rec = $('#rr').value; saveAU(); };
+    $('#rr').onchange = () => { AU.rec = $('#rr').value; saveAU(); PL.els.forEach(el => el.dataset.s = ''); };
     $('#rt').onchange = () => { AU.tr = $('#rt').value; saveAU(); const y = scrollY; route().then(() => scrollTo(0, y)); };
     if ($('#rs')) $('#rs').onchange = () => { AU.sur = +$('#rs').value; const a = pageAy(AU.sur); AU.aFrom = a[0]; AU.aTo = a[a.length - 1]; saveAU(); draw(); };
     $('#rmk').onclick = () => { let m = store.get('marks', []); m = m.includes(page) ? m.filter(x => x !== page) : m.concat(page); store.set('marks', m); toast(m.includes(page) ? 'Page bookmarked' : 'Bookmark removed'); close(); };
@@ -679,7 +710,7 @@ R.p = async page => {
   const go = p => { if (p >= 1 && p <= 604) { slideDir = p > page ? 'next' : 'prev'; location.replace('#/p/' + p); } };
   $('#nx').onclick = () => go(page + 1); $('#pv').onclick = () => go(page - 1);
   swipe($('#pg'), () => go(page - 1), () => go(page + 1)); // Arabic order: swipe right for next page
-  $('#play').onclick = () => { if (PL.cur && PL.steps.length) { plToggle(); $('#play').innerHTML = PL.playing ? '❚❚' : '▶'; } else plStart(fs, fi); };
+  $('#play').onclick = () => { if (PL.cur && PL.queue.length) { plToggle(); $('#play').innerHTML = PL.playing ? '❚❚' : '▶'; } else plStart(fs, fi); };
   document.querySelectorAll('.aya-b').forEach(b => b.onclick = () => plStart(+b.dataset.s, +b.dataset.i));
   plBar(); plMark(); if (AU.tr !== 'off') showTr(page);
   $('#rp').onclick = () => repeatSheet(page, refs, q);
